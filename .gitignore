@@ -1,0 +1,16 @@
+# Binaries
+local-code-index
+local-code-search
+local-code-mcp
+
+# Build outputs
+/bin/
+/dist/
+
+# Test cache
+*.test
+
+# Go workspace (if used)
+go.work
+go.work.sum
+/.claude/
