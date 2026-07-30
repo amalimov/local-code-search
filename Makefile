@@ -1,6 +1,6 @@
-GOPATH   := $(shell go env GOPATH)
-BINDIR   := $(GOPATH)/bin
-BINARIES := local-code-index local-code-search local-code-mcp
+GOPATH  := $(shell go env GOPATH)
+BINDIR  := $(GOPATH)/bin
+BINARY  := lcs
 
 .PHONY: build test fmt vet check install clean
 
@@ -19,10 +19,8 @@ vet:
 check: fmt vet test
 
 install:
-	go install ./cmd/local-code-index
-	go install ./cmd/local-code-search
-	go install ./cmd/local-code-mcp
-	@echo "Installed to $(BINDIR)"
+	go install ./cmd/lcs
+	@echo "Installed $(BINARY) to $(BINDIR)"
 
 clean:
 	go clean ./cmd/...

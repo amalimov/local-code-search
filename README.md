@@ -9,17 +9,17 @@ Source code is sent **only to locally configured Ollama and Qdrant endpoints** �
 ## Architecture
 
 ```
-local-code-index  ─┐
-local-code-search  ├── internal/indexer ── internal/chunk  (Tree-sitter)
-local-code-mcp   ─┘                    ├── internal/embed  (Ollama HTTP)
-                                        └── internal/qdrantstore (Qdrant gRPC)
+lcs index   ─┐
+lcs search   ├── internal/indexer ── internal/chunk  (Tree-sitter)
+lcs mcp     ─┘                    ├── internal/embed  (Ollama HTTP)
+                                   └── internal/qdrantstore (Qdrant gRPC)
 ```
 
-Three binaries share a set of internal packages:
+A single `lcs` binary with three subcommands shares a set of internal packages:
 
 | Package | Responsibility |
 |---|---|
-| `internal/config` | Env + flag configuration |
+| `internal/config` | Viper-based configuration |
 | `internal/files` | Git root resolution, safe file traversal |
 | `internal/chunk` | Tree-sitter extraction, embedding text, deterministic IDs |
 | `internal/embed` | Ollama `/api/embed` HTTP client |
@@ -58,7 +58,18 @@ podman run -d --name qdrant \
 
 ---
 
-## Environment variables
+## Configuration
+
+Configuration is read from three sources in priority order (highest first):
+
+1. **CLI flags** — when explicitly passed on the command line
+2. **`.env` file** — overrides environment variables; searched in order:
+   - path given via `--config`
+   - `$XDG_CONFIG_HOME/local-code-search/.env` (falls back to `~/.config/local-code-search/.env`)
+   - directory of the `lcs` binary
+3. **Environment variables**
+
+### Environment variables
 
 | Variable | Default | Description |
 |---|---|---|
@@ -67,15 +78,25 @@ podman run -d --name qdrant \
 | `LOCAL_CODE_QDRANT_HOST` | `127.0.0.1` | Qdrant host |
 | `LOCAL_CODE_QDRANT_GRPC_PORT` | `6334` | Qdrant gRPC port |
 | `LOCAL_CODE_QDRANT_COLLECTION` | `local_code_chunks` | Qdrant collection name |
+| `LOCAL_CODE_BATCH_SIZE` | `16` | Embedding batch size |
+| `LOCAL_CODE_MAX_FILE_SIZE` | `2097152` | Max file size in bytes |
 
-Command-line flags override environment values.
+### Example `.env` file
+
+```dotenv
+LOCAL_CODE_OLLAMA_URL=http://127.0.0.1:11434
+LOCAL_CODE_EMBED_MODEL=embeddinggemma
+LOCAL_CODE_QDRANT_HOST=127.0.0.1
+LOCAL_CODE_QDRANT_GRPC_PORT=6334
+LOCAL_CODE_QDRANT_COLLECTION=local_code_chunks
+```
 
 ---
 
 ## Build and test
 
 ```bash
-# Build all three binaries (outputs to ./bin via go install, or use go build)
+# Build (outputs binary in ./cmd/lcs)
 make build
 
 # Run all unit tests (no Ollama or Qdrant required)
@@ -84,7 +105,7 @@ make test
 # Format, vet, test
 make check
 
-# Install binaries to $(go env GOPATH)/bin
+# Install lcs to $(go env GOPATH)/bin
 make install
 ```
 
@@ -93,14 +114,16 @@ make install
 ## Indexing a repository
 
 ```bash
-local-code-index /path/to/my-go-project
+lcs index /path/to/my-go-project
 ```
 
 With options:
 
 ```bash
-local-code-index \
+lcs index \
   --batch-size 32 \
+  --skip-dir testdata \
+  --skip-dir internal/gen \
   --verbose \
   /path/to/my-go-project
 ```
@@ -123,13 +146,13 @@ Duration:          34.2s
 ## CLI search
 
 ```bash
-local-code-search /path/to/my-go-project "where is the HTTP timeout configured"
+lcs search /path/to/my-go-project "where is the HTTP timeout configured"
 ```
 
 With filters:
 
 ```bash
-local-code-search \
+lcs search \
   --limit 5 \
   --path-prefix internal/ \
   --symbol-type function \
@@ -141,7 +164,7 @@ local-code-search \
 JSON output:
 
 ```bash
-local-code-search --json /path/to/my-go-project "database connection pool" | jq '.[].symbol'
+lcs search --json /path/to/my-go-project "database connection pool" | jq '.[].symbol'
 ```
 
 ---
@@ -160,13 +183,19 @@ Register the MCP server:
 claude mcp add \
   --transport stdio \
   --scope user \
-  --env LOCAL_CODE_OLLAMA_URL=http://127.0.0.1:11434 \
-  --env LOCAL_CODE_EMBED_MODEL=embeddinggemma \
-  --env LOCAL_CODE_QDRANT_HOST=127.0.0.1 \
-  --env LOCAL_CODE_QDRANT_GRPC_PORT=6334 \
-  --env LOCAL_CODE_QDRANT_COLLECTION=local_code_chunks \
   local-code-search \
-  -- $(go env GOPATH)/bin/local-code-mcp
+  -- $(go env GOPATH)/bin/lcs mcp
+```
+
+Configuration is picked up from the `.env` file or environment variables automatically. To override at registration time, pass `--env` flags:
+
+```bash
+claude mcp add \
+  --transport stdio \
+  --scope user \
+  --env LOCAL_CODE_EMBED_MODEL=embeddinggemma \
+  local-code-search \
+  -- $(go env GOPATH)/bin/lcs mcp
 ```
 
 Verify registration:
@@ -228,7 +257,7 @@ curl http://127.0.0.1:6333/collections | jq '.result.collections'
 ## Current limitations
 
 - **Go only**: only `.go` files are indexed. Other languages are not supported in v1.
-- **No `.gitignore` support**: only `.git/` and `vendor/` directories are excluded automatically.
+- **No `.gitignore` support**: only `.git/` and `vendor/` directories are excluded automatically (plus any directories named with `--skip-dir`).
 - **Non-atomic refresh**: indexing a repository deletes all its existing points before upserting the new ones. A crash between these steps leaves the repository unindexed until the next successful run. Other repositories are unaffected.
 - **No incremental indexing**: every index run re-embeds all files.
 - **No HTTP MCP transport**: only stdio is supported.

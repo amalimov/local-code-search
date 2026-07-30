@@ -2,8 +2,8 @@ package config
 
 import (
 	"fmt"
-	"os"
-	"strconv"
+
+	"github.com/spf13/viper"
 )
 
 const (
@@ -13,11 +13,10 @@ const (
 	DefaultQdrantGRPCPort = 6334
 	DefaultCollection     = "local_code_chunks"
 	DefaultBatchSize      = 16
-	DefaultMaxFileSize    = 2 * 1024 * 1024 // 2 MiB
+	DefaultMaxFileSize    = int64(2 * 1024 * 1024)
 )
 
-// Config holds all runtime configuration. Populated from environment variables
-// with sensible defaults; command-line flags in each binary override individual fields.
+// Config holds all runtime configuration.
 type Config struct {
 	OllamaURL      string
 	EmbedModel     string
@@ -29,17 +28,22 @@ type Config struct {
 	Verbose        bool
 }
 
-// Load returns a Config populated from environment variables, falling back to defaults.
-func Load() Config {
-	return Config{
-		OllamaURL:      envOrDefault("LOCAL_CODE_OLLAMA_URL", DefaultOllamaURL),
-		EmbedModel:     envOrDefault("LOCAL_CODE_EMBED_MODEL", DefaultEmbedModel),
-		QdrantHost:     envOrDefault("LOCAL_CODE_QDRANT_HOST", DefaultQdrantHost),
-		QdrantGRPCPort: envIntOrDefault("LOCAL_CODE_QDRANT_GRPC_PORT", DefaultQdrantGRPCPort),
-		Collection:     envOrDefault("LOCAL_CODE_QDRANT_COLLECTION", DefaultCollection),
-		BatchSize:      DefaultBatchSize,
-		MaxFileSize:    DefaultMaxFileSize,
+// FromViper builds a Config from the current Viper state and validates it.
+func FromViper() (Config, error) {
+	c := Config{
+		OllamaURL:      viper.GetString("ollama-url"),
+		EmbedModel:     viper.GetString("embedding-model"),
+		QdrantHost:     viper.GetString("qdrant-host"),
+		QdrantGRPCPort: viper.GetInt("qdrant-port"),
+		Collection:     viper.GetString("collection"),
+		BatchSize:      viper.GetInt("batch-size"),
+		MaxFileSize:    viper.GetInt64("max-file-size"),
+		Verbose:        viper.GetBool("verbose"),
 	}
+	if err := c.Validate(); err != nil {
+		return Config{}, err
+	}
+	return c, nil
 }
 
 // Validate returns an error if the config is invalid.
@@ -66,20 +70,4 @@ func (c Config) Validate() error {
 		return fmt.Errorf("max file size must be positive, got %d", c.MaxFileSize)
 	}
 	return nil
-}
-
-func envOrDefault(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return def
-}
-
-func envIntOrDefault(key string, def int) int {
-	if v := os.Getenv(key); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			return n
-		}
-	}
-	return def
 }
