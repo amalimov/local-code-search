@@ -23,6 +23,9 @@ type DiscoverConfig struct {
 	// MaxFileSize is the upper byte limit for included files.
 	// Zero or negative falls back to 2 MiB.
 	MaxFileSize int64
+	// SkipDirs is a set of directory names (not paths) to skip during traversal.
+	// ".git" and "vendor" are always skipped regardless of this list.
+	SkipDirs map[string]struct{}
 }
 
 func (c DiscoverConfig) maxSize() int64 {
@@ -58,6 +61,9 @@ func Discover(ctx context.Context, root string, cfg DiscoverConfig) ([]string, e
 		if d.IsDir() {
 			name := d.Name()
 			if name == ".git" || name == "vendor" {
+				return filepath.SkipDir
+			}
+			if _, skip := cfg.SkipDirs[name]; skip {
 				return filepath.SkipDir
 			}
 			return nil

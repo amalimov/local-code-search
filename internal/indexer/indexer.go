@@ -37,16 +37,18 @@ type Indexer struct {
 	embedModel  string
 	batchSize   int
 	maxFileSize int64
+	skipDirs    map[string]struct{}
 }
 
 // New creates an Indexer.
-func New(embedder embed.Embedder, store qdrantstore.VectorStore, embedModel string, batchSize int, maxFileSize int64) *Indexer {
+func New(embedder embed.Embedder, store qdrantstore.VectorStore, embedModel string, batchSize int, maxFileSize int64, skipDirs map[string]struct{}) *Indexer {
 	return &Indexer{
 		embedder:    embedder,
 		store:       store,
 		embedModel:  embedModel,
 		batchSize:   batchSize,
 		maxFileSize: maxFileSize,
+		skipDirs:    skipDirs,
 	}
 }
 
@@ -68,7 +70,7 @@ func (idx *Indexer) Index(ctx context.Context, repoRoot string) (*Result, error)
 	slog.Info("indexing repository", "id", repoID, "root", repoRoot)
 
 	// Step 1: Discover files.
-	paths, err := files.Discover(ctx, repoRoot, files.DiscoverConfig{MaxFileSize: idx.maxFileSize})
+	paths, err := files.Discover(ctx, repoRoot, files.DiscoverConfig{MaxFileSize: idx.maxFileSize, SkipDirs: idx.skipDirs})
 	if err != nil {
 		return nil, fmt.Errorf("discover files: %w", err)
 	}

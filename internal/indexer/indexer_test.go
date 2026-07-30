@@ -41,7 +41,7 @@ func TestIndexer_Index(t *testing.T) {
 
 	embedder := &fakeEmbedder{dim: 8}
 	store := &qdrantstore.FakeVectorStore{}
-	idx := New(embedder, store, "testmodel", 8, 2*1024*1024)
+	idx := New(embedder, store, "testmodel", 8, 2*1024*1024, nil)
 
 	res, err := idx.Index(context.Background(), root)
 	if err != nil {
