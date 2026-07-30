@@ -126,18 +126,23 @@ func (s *QdrantStore) upsertBatch(ctx context.Context, chunks []EmbeddedChunk) e
 func chunkPayload(ec EmbeddedChunk) map[string]*qdrant.Value {
 	c := ec.Chunk
 	return map[string]*qdrant.Value{
-		"repository_id":   strVal(c.RepositoryID),
-		"repository_root": strVal(c.RepositoryRoot),
-		"path":            strVal(c.Path),
-		"language":        strVal(c.Language),
-		"package":         strVal(c.Package),
-		"symbol":          strVal(c.Symbol),
-		"symbol_type":     strVal(c.SymbolType),
-		"start_line":      intVal(int64(c.StartLine)),
-		"end_line":        intVal(int64(c.EndLine)),
-		"content":         strVal(c.Content),
-		"content_hash":    strVal(c.ContentHash),
-		"embedding_model": strVal(ec.Model),
+		"repository_id":        strVal(c.RepositoryID),
+		"repository_root":      strVal(c.RepositoryRoot),
+		"path":                 strVal(c.Path),
+		"language":             strVal(c.Language),
+		"package":              strVal(c.Package),
+		"symbol":               strVal(c.Symbol),
+		"symbol_type":          strVal(c.SymbolType),
+		"start_line":           intVal(int64(c.StartLine)),
+		"end_line":             intVal(int64(c.EndLine)),
+		"content":              strVal(c.Content),
+		"content_hash":         strVal(c.ContentHash),
+		"embedding_model":      strVal(ec.Model),
+		"document_type":        strVal(c.EffectiveDocumentType()),
+		"source_hash":          strVal(c.SourceHash),
+		"summary_model":        strVal(c.SummaryModel),
+		"summary_prompt_version": strVal(c.SummaryPromptVersion),
+		"is_test_file":         boolVal(c.IsTestFile),
 	}
 }
 
@@ -156,23 +161,26 @@ func (s *QdrantStore) DeleteByRepository(ctx context.Context, repositoryID strin
 }
 
 // Search queries the collection, applying repository and optional symbol-type
-// filters in Qdrant, then filters by path prefix client-side.
+// filters in Qdrant, then filters by path prefix and document type client-side.
 func (s *QdrantStore) Search(ctx context.Context, query []float32, f SearchFilter, limit uint64) ([]SearchResult, error) {
-	// Fetch more candidates when path_prefix filtering is needed.
 	fetchLimit := limit
+	needsClientFilter := f.PathPrefix != "" || len(f.DocumentTypes) > 0
 	if f.PathPrefix != "" {
 		fetchLimit = min(limit*5, 500)
 	}
+	if len(f.DocumentTypes) > 0 {
+		fetchLimit = min(fetchLimit*3, 1500)
+	}
 
 	qFilter := repoFilter(f.RepositoryID)
-	if f.SymbolType != "" {
+	// Only add symbol_type filter when not exclusively searching file_summary docs.
+	onlyFileSummary := len(f.DocumentTypes) == 1 && f.DocumentTypes[0] == "file_summary"
+	if f.SymbolType != "" && !onlyFileSummary {
 		qFilter.Must = append(qFilter.Must, &qdrant.Condition{
 			ConditionOneOf: &qdrant.Condition_Field{
 				Field: &qdrant.FieldCondition{
 					Key: "symbol_type",
-					Match: &qdrant.Match{
-						MatchValue: &qdrant.Match_Keyword{Keyword: f.SymbolType},
-					},
+					Match: &qdrant.Match{MatchValue: &qdrant.Match_Keyword{Keyword: f.SymbolType}},
 				},
 			},
 		})
@@ -189,10 +197,14 @@ func (s *QdrantStore) Search(ctx context.Context, query []float32, f SearchFilte
 		return nil, fmt.Errorf("qdrant query: %w", err)
 	}
 
+	docTypeSet := make(map[string]bool, len(f.DocumentTypes))
+	for _, dt := range f.DocumentTypes {
+		docTypeSet[dt] = true
+	}
+
 	var results []SearchResult
 	for _, hit := range hits {
-		score := hit.Score
-		if score < f.MinScore {
+		if hit.Score < f.MinScore {
 			continue
 		}
 		c, err := payloadToChunk(hit.Payload)
@@ -202,11 +214,15 @@ func (s *QdrantStore) Search(ctx context.Context, query []float32, f SearchFilte
 		if f.PathPrefix != "" && !strings.HasPrefix(c.Path, f.PathPrefix) {
 			continue
 		}
-		results = append(results, SearchResult{Score: score, Chunk: c})
+		if len(docTypeSet) > 0 && !docTypeSet[c.EffectiveDocumentType()] {
+			continue
+		}
+		results = append(results, SearchResult{Score: hit.Score, Chunk: c})
 		if uint64(len(results)) >= limit {
 			break
 		}
 	}
+	_ = needsClientFilter
 	return results, nil
 }
 
@@ -227,6 +243,64 @@ func repoFilter(repositoryID string) *qdrant.Filter {
 	}
 }
 
+func docTypeFilter(repositoryID, docType string) *qdrant.Filter {
+	f := repoFilter(repositoryID)
+	f.Must = append(f.Must, &qdrant.Condition{
+		ConditionOneOf: &qdrant.Condition_Field{
+			Field: &qdrant.FieldCondition{
+				Key: "document_type",
+				Match: &qdrant.Match{MatchValue: &qdrant.Match_Keyword{Keyword: docType}},
+			},
+		},
+	})
+	return f
+}
+
+// GetExistingSummaries returns metadata for all file_summary points belonging
+// to repositoryID. Used by the indexer to determine which summaries can be
+// reused without calling the LLM. Queries up to 10 000 points per call.
+func (s *QdrantStore) GetExistingSummaries(ctx context.Context, repositoryID string) ([]ExistingSummaryMeta, error) {
+	limit := uint32(10000)
+	points, err := s.client.Scroll(ctx, &qdrant.ScrollPoints{
+		CollectionName: s.collection,
+		Filter:         docTypeFilter(repositoryID, "file_summary"),
+		Limit:          &limit,
+		WithPayload:    qdrant.NewWithPayload(true),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("scroll existing summaries: %w", err)
+	}
+	result := make([]ExistingSummaryMeta, 0, len(points))
+	for _, p := range points {
+		path := strPayload(p.Payload, "path")
+		if path == "" {
+			continue
+		}
+		result = append(result, ExistingSummaryMeta{
+			Path:                 path,
+			SourceHash:           strPayload(p.Payload, "source_hash"),
+			SummaryModel:         strPayload(p.Payload, "summary_model"),
+			SummaryPromptVersion: strPayload(p.Payload, "summary_prompt_version"),
+			EmbeddingText:        strPayload(p.Payload, "content"),
+			SummaryHash:          strPayload(p.Payload, "content_hash"),
+		})
+	}
+	return result, nil
+}
+
+// CountSummariesByRepository returns the number of file_summary points for repositoryID.
+func (s *QdrantStore) CountSummariesByRepository(ctx context.Context, repositoryID string) (uint64, error) {
+	n, err := s.client.Count(ctx, &qdrant.CountPoints{
+		CollectionName: s.collection,
+		Filter:         docTypeFilter(repositoryID, "file_summary"),
+		Exact:          qdrant.PtrOf(true),
+	})
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
 func payloadToChunk(p map[string]*qdrant.Value) (chunk.Chunk, error) {
 	get := func(key string) string {
 		if v, ok := p[key]; ok {
@@ -244,23 +318,36 @@ func payloadToChunk(p map[string]*qdrant.Value) (chunk.Chunk, error) {
 		}
 		return 0
 	}
+	getBool := func(key string) bool {
+		if v, ok := p[key]; ok {
+			if bv, ok := v.Kind.(*qdrant.Value_BoolValue); ok {
+				return bv.BoolValue
+			}
+		}
+		return false
+	}
 
 	repoID := get("repository_id")
 	if repoID == "" {
 		return chunk.Chunk{}, fmt.Errorf("missing repository_id in payload")
 	}
 	return chunk.Chunk{
-		RepositoryID:   repoID,
-		RepositoryRoot: get("repository_root"),
-		Path:           get("path"),
-		Language:       get("language"),
-		Package:        get("package"),
-		Symbol:         get("symbol"),
-		SymbolType:     get("symbol_type"),
-		StartLine:      getInt("start_line"),
-		EndLine:        getInt("end_line"),
-		Content:        get("content"),
-		ContentHash:    get("content_hash"),
+		RepositoryID:         repoID,
+		RepositoryRoot:       get("repository_root"),
+		Path:                 get("path"),
+		Language:             get("language"),
+		Package:              get("package"),
+		Symbol:               get("symbol"),
+		SymbolType:           get("symbol_type"),
+		StartLine:            getInt("start_line"),
+		EndLine:              getInt("end_line"),
+		Content:              get("content"),
+		ContentHash:          get("content_hash"),
+		DocumentType:         get("document_type"),
+		SourceHash:           get("source_hash"),
+		SummaryModel:         get("summary_model"),
+		SummaryPromptVersion: get("summary_prompt_version"),
+		IsTestFile:           getBool("is_test_file"),
 	}, nil
 }
 
@@ -284,4 +371,20 @@ func strVal(s string) *qdrant.Value {
 
 func intVal(i int64) *qdrant.Value {
 	return &qdrant.Value{Kind: &qdrant.Value_IntegerValue{IntegerValue: i}}
+}
+
+func boolVal(b bool) *qdrant.Value {
+	return &qdrant.Value{Kind: &qdrant.Value_BoolValue{BoolValue: b}}
+}
+
+func strPayload(p map[string]*qdrant.Value, key string) string {
+	v, ok := p[key]
+	if !ok {
+		return ""
+	}
+	sv, ok := v.Kind.(*qdrant.Value_StringValue)
+	if !ok {
+		return ""
+	}
+	return sv.StringValue
 }

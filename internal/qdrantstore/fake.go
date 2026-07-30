@@ -8,14 +8,16 @@ import (
 // FakeVectorStore is an in-memory VectorStore for use in tests.
 // It is not thread-safe.
 type FakeVectorStore struct {
-	Points           []EmbeddedChunk
-	EnsureErr        error
-	UpsertErr        error
-	DeleteErr        error
-	SearchErr        error
-	EnsureCalled     bool
-	EnsureCalledWith uint64
-	DeletedRepos     []string
+	Points            []EmbeddedChunk
+	EnsureErr         error
+	UpsertErr         error
+	DeleteErr         error
+	SearchErr         error
+	SummaryQueryErr   error
+	ExistingSummaries []ExistingSummaryMeta // pre-seeded for cache tests
+	EnsureCalled      bool
+	EnsureCalledWith  uint64
+	DeletedRepos      []string
 }
 
 func (f *FakeVectorStore) EnsureCollection(_ context.Context, vectorSize uint64) error {
@@ -51,6 +53,10 @@ func (f *FakeVectorStore) Search(_ context.Context, _ []float32, filter SearchFi
 	if f.SearchErr != nil {
 		return nil, f.SearchErr
 	}
+	docTypeSet := make(map[string]bool)
+	for _, dt := range filter.DocumentTypes {
+		docTypeSet[dt] = true
+	}
 	var results []SearchResult
 	for _, p := range f.Points {
 		if p.Chunk.RepositoryID != filter.RepositoryID {
@@ -62,12 +68,47 @@ func (f *FakeVectorStore) Search(_ context.Context, _ []float32, filter SearchFi
 		if filter.PathPrefix != "" && !strings.HasPrefix(p.Chunk.Path, filter.PathPrefix) {
 			continue
 		}
+		if len(docTypeSet) > 0 && !docTypeSet[p.Chunk.EffectiveDocumentType()] {
+			continue
+		}
 		results = append(results, SearchResult{Score: 1.0, Chunk: p.Chunk})
 		if uint64(len(results)) >= limit {
 			break
 		}
 	}
 	return results, nil
+}
+
+func (f *FakeVectorStore) GetExistingSummaries(_ context.Context, repositoryID string) ([]ExistingSummaryMeta, error) {
+	if f.SummaryQueryErr != nil {
+		return nil, f.SummaryQueryErr
+	}
+	// Also scan Points for any file_summary documents already upserted.
+	var result []ExistingSummaryMeta
+	result = append(result, f.ExistingSummaries...)
+	for _, p := range f.Points {
+		if p.Chunk.RepositoryID == repositoryID && p.Chunk.DocumentType == "file_summary" {
+			result = append(result, ExistingSummaryMeta{
+				Path:                 p.Chunk.Path,
+				SourceHash:           p.Chunk.SourceHash,
+				SummaryModel:         p.Chunk.SummaryModel,
+				SummaryPromptVersion: p.Chunk.SummaryPromptVersion,
+				EmbeddingText:        p.Chunk.EmbeddingText,
+				SummaryHash:          p.Chunk.ContentHash,
+			})
+		}
+	}
+	return result, nil
+}
+
+func (f *FakeVectorStore) CountSummariesByRepository(_ context.Context, repositoryID string) (uint64, error) {
+	var n uint64
+	for _, p := range f.Points {
+		if p.Chunk.RepositoryID == repositoryID && p.Chunk.DocumentType == "file_summary" {
+			n++
+		}
+	}
+	return n, nil
 }
 
 func (f *FakeVectorStore) Close() error { return nil }
