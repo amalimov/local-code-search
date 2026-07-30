@@ -17,9 +17,10 @@ type EmbeddedChunk struct {
 
 // SearchFilter narrows a vector search query.
 type SearchFilter struct {
-	RepositoryID string // required
-	PathPrefix   string // optional; client-side prefix match
-	SymbolType   string // optional; exact match
+	RepositoryID string   // required
+	PathPrefix   string   // optional; client-side prefix match
+	SymbolType   string   // optional; exact match
+	DocumentTypes []string // optional; nil/empty = both types; e.g. ["source_symbol"] or ["file_summary"]
 	MinScore     float32
 }
 
@@ -48,4 +49,23 @@ type VectorStore interface {
 
 	// Close releases the underlying gRPC connection.
 	Close() error
+}
+
+// ExistingSummaryMeta holds cached metadata about an existing file summary.
+type ExistingSummaryMeta struct {
+	Path                 string
+	SourceHash           string
+	SummaryModel         string
+	SummaryPromptVersion string
+	EmbeddingText        string // stored content for re-embedding
+	SummaryHash          string // stored content_hash
+}
+
+// SummaryQuerier provides methods to query existing file summaries.
+type SummaryQuerier interface {
+	// GetExistingSummaries retrieves metadata for all file summaries in a repository.
+	GetExistingSummaries(ctx context.Context, repositoryID string) ([]ExistingSummaryMeta, error)
+
+	// CountSummariesByRepository returns the number of file summaries for a repository.
+	CountSummariesByRepository(ctx context.Context, repositoryID string) (uint64, error)
 }

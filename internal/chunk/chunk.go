@@ -2,37 +2,48 @@
 // Tree-sitter and produces structured Chunk values ready for embedding.
 package chunk
 
-// Chunk represents a single indexable declaration extracted from a Go source file.
-type Chunk struct {
-	// ID is a deterministic UUID derived from repository, path, symbol, and position.
-	ID string
+// DocumentType constants for the two supported document kinds.
+const (
+	DocumentTypeSourceSymbol = "source_symbol"
+	DocumentTypeFileSummary  = "file_summary"
+)
 
+// Chunk represents one indexable document — either a source symbol or a file summary.
+type Chunk struct {
+	ID             string
 	RepositoryID   string
 	RepositoryRoot string
+	Path           string  // relative to RepositoryRoot
+	Language       string  // always "go"
+	Package        string
 
-	// Path is relative to RepositoryRoot.
-	Path string
+	// DocumentType is DocumentTypeSourceSymbol or DocumentTypeFileSummary.
+	// Empty string is treated as DocumentTypeSourceSymbol for backward compatibility.
+	DocumentType string
 
-	Language string // always "go"
-	Package  string
-
-	// Symbol is the declared name. Methods include the receiver:
-	// e.g. (*InventoryService).Collect
-	Symbol string
-
-	// SymbolType is one of: function, method, type, const, var
+	// Source-symbol fields (zero for file_summary).
+	Symbol     string
 	SymbolType string
+	StartLine  int
+	EndLine    int
 
-	// StartLine and EndLine are 1-based and inclusive.
-	StartLine int
-	EndLine   int
-
-	// Content is the raw source text of the declaration.
-	Content string
-
-	// EmbeddingText is the formatted text sent to the embedding model.
+	Content       string
 	EmbeddingText string
+	ContentHash   string // hex SHA-256 of EmbeddingText
 
-	// ContentHash is the hex-encoded SHA-256 of EmbeddingText.
-	ContentHash string
+	// Summary-specific fields (zero for source_symbol).
+	SourceHash           string
+	SummaryHash          string
+	SummaryModel         string
+	SummaryPromptVersion string
+	IsTestFile           bool
+}
+
+// EffectiveDocumentType returns DocumentTypeSourceSymbol for empty DocumentType,
+// preserving backward compatibility with pre-summary indexed points.
+func (c Chunk) EffectiveDocumentType() string {
+	if c.DocumentType == "" {
+		return DocumentTypeSourceSymbol
+	}
+	return c.DocumentType
 }
