@@ -5,7 +5,7 @@ BINARY  := lcs
 .PHONY: build test fmt vet check install clean
 
 build:
-	go build ./cmd/...
+	go build -o bin/lcs ./cmd/lcs
 
 test:
 	go test ./...
@@ -24,3 +24,4 @@ install:
 
 clean:
 	go clean ./cmd/...
+	rm -f bin/lcs

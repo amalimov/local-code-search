@@ -96,7 +96,7 @@ LOCAL_CODE_QDRANT_COLLECTION=local_code_chunks
 ## Build and test
 
 ```bash
-# Build (outputs binary in ./cmd/lcs)
+# Build (outputs binary to ./bin/lcs)
 make build
 
 # Run all unit tests (no Ollama or Qdrant required)
