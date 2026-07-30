@@ -11,6 +11,7 @@ func validConfig() Config {
 		Collection:     "col",
 		BatchSize:      16,
 		MaxFileSize:    1024,
+		// SummaryEnabled is false by default in test, so summary fields aren't validated.
 	}
 }
 
@@ -33,6 +34,20 @@ func TestValidate_Errors(t *testing.T) {
 		{"empty collection", func(c *Config) { c.Collection = "" }},
 		{"zero batch size", func(c *Config) { c.BatchSize = 0 }},
 		{"zero max file size", func(c *Config) { c.MaxFileSize = 0 }},
+		{"summary concurrency zero", func(c *Config) {
+			c.SummaryEnabled = true
+			c.SummaryModel = "mymodel"
+			c.SummaryConcurrency = 0
+			c.SummaryMaxFileSize = 1024
+			c.SummaryPromptVersion = "v1"
+		}},
+		{"summary bad prompt version", func(c *Config) {
+			c.SummaryEnabled = true
+			c.SummaryModel = "mymodel"
+			c.SummaryConcurrency = 1
+			c.SummaryMaxFileSize = 1024
+			c.SummaryPromptVersion = "v99"
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
