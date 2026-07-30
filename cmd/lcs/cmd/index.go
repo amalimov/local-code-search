@@ -13,6 +13,7 @@ import (
 	"github.com/amalimov/local-code-search/internal/files"
 	"github.com/amalimov/local-code-search/internal/indexer"
 	"github.com/amalimov/local-code-search/internal/qdrantstore"
+	"github.com/amalimov/local-code-search/internal/summary"
 )
 
 var indexCmd = &cobra.Command{
@@ -59,7 +60,19 @@ func runIndex(cmd *cobra.Command, args []string) error {
 		skipDirs[d] = struct{}{}
 	}
 
-	idx := indexer.New(embedder, store, cfg.EmbedModel, cfg.BatchSize, cfg.MaxFileSize, skipDirs, indexer.SummaryOptions{})
+	var summaryOpts indexer.SummaryOptions
+	if cfg.SummaryEnabled {
+		summaryOpts = indexer.SummaryOptions{
+			Enabled:       true,
+			Summarizer:    summary.NewOllamaSummaryClient(cfg.OllamaURL, cfg.SummaryModel, cfg.SummaryPromptVersion, cfg.SummaryTimeout),
+			Model:         cfg.SummaryModel,
+			PromptVersion: cfg.SummaryPromptVersion,
+			Concurrency:   cfg.SummaryConcurrency,
+			MaxFileSize:   cfg.SummaryMaxFileSize,
+		}
+	}
+
+	idx := indexer.New(embedder, store, cfg.EmbedModel, cfg.BatchSize, cfg.MaxFileSize, skipDirs, summaryOpts)
 
 	res, err := idx.Index(ctx, root)
 	if err != nil {
@@ -78,6 +91,18 @@ func runIndex(cmd *cobra.Command, args []string) error {
 	fmt.Printf("Embedding dim:     %d\n", res.EmbedDimension)
 	fmt.Printf("Points written:    %d\n", res.PointsWritten)
 	fmt.Printf("Duration:          %s\n", res.Duration.Round(time.Millisecond))
+	if cfg.SummaryEnabled {
+		fmt.Printf("\nFile summaries:\n")
+		fmt.Printf("  Model:             %s\n", res.SummaryModel)
+		fmt.Printf("  Prompt version:    %s\n", res.SummaryPromptVersion)
+		fmt.Printf("  Eligible files:    %d\n", res.FilesEligibleForSummary)
+		fmt.Printf("  Summaries reused:  %d\n", res.SummariesReused)
+		fmt.Printf("  Generated:         %d\n", res.SummariesGenerated)
+		fmt.Printf("  Skipped:           %d\n", res.SummariesSkipped)
+		fmt.Printf("  Failures:          %d\n", res.SummaryFailures)
+		fmt.Printf("  Points written:    %d\n", res.SummaryPointsWritten)
+		fmt.Printf("  Duration:          %s\n", res.SummaryDuration.Round(time.Millisecond))
+	}
 
 	return nil
 }

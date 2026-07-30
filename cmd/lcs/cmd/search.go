@@ -28,6 +28,7 @@ func init() {
 	f.String("symbol-type", "", "filter by symbol kind: function|method|type|const|var")
 	f.Float64("min-score", 0.0, "minimum cosine similarity score")
 	f.Bool("json", false, "output results as JSON")
+	f.StringArray("document-type", nil, "filter by document type: source_symbol, file_summary (repeatable; default: both)")
 
 	rootCmd.AddCommand(searchCmd)
 }
@@ -46,6 +47,12 @@ func runSearch(cmd *cobra.Command, args []string) error {
 	symbolType, _ := cmd.Flags().GetString("symbol-type")
 	minScore, _ := cmd.Flags().GetFloat64("min-score")
 	asJSON, _ := cmd.Flags().GetBool("json")
+	docTypes, _ := cmd.Flags().GetStringArray("document-type")
+	for _, dt := range docTypes {
+		if dt != "source_symbol" && dt != "file_summary" {
+			return fmt.Errorf("invalid document type %q: must be source_symbol or file_summary", dt)
+		}
+	}
 
 	ctx := cmd.Context()
 	embedder := embed.NewOllamaClient(cfg.OllamaURL, cfg.EmbedModel, cfg.BatchSize, 60*time.Second)
@@ -57,10 +64,11 @@ func runSearch(cmd *cobra.Command, args []string) error {
 	defer store.Close()
 
 	results, err := search.New(embedder, store).Search(ctx, args[0], args[1], search.Options{
-		Limit:      uint64(limit),
-		PathPrefix: pathPrefix,
-		SymbolType: symbolType,
-		MinScore:   float32(minScore),
+		Limit:         uint64(limit),
+		PathPrefix:    pathPrefix,
+		SymbolType:    symbolType,
+		MinScore:      float32(minScore),
+		DocumentTypes: docTypes,
 	})
 	if err != nil {
 		return err
@@ -81,12 +89,28 @@ func runSearch(cmd *cobra.Command, args []string) error {
 		if i > 0 {
 			fmt.Fprintln(out, strings.Repeat("─", 60))
 		}
-		fmt.Fprintf(out, "score:  %.4f\n", r.Score)
-		fmt.Fprintf(out, "path:   %s:%d-%d\n", c.Path, c.StartLine, c.EndLine)
-		fmt.Fprintf(out, "symbol: %s %s\n", c.SymbolType, c.Symbol)
-		if c.Content != "" {
-			fmt.Fprintln(out)
-			fmt.Fprintln(out, c.Content)
+		switch c.EffectiveDocumentType() {
+		case "file_summary":
+			fmt.Fprintf(out, "score:  %.4f\n", r.Score)
+			fmt.Fprintf(out, "path:   %s  [generated file summary]\n", c.Path)
+			if c.Package != "" {
+				fmt.Fprintf(out, "package: %s\n", c.Package)
+			}
+			if c.SummaryModel != "" {
+				fmt.Fprintf(out, "model:  %s\n", c.SummaryModel)
+			}
+			if c.Content != "" {
+				fmt.Fprintln(out)
+				fmt.Fprintln(out, c.Content)
+			}
+		default:
+			fmt.Fprintf(out, "score:  %.4f\n", r.Score)
+			fmt.Fprintf(out, "path:   %s:%d-%d\n", c.Path, c.StartLine, c.EndLine)
+			fmt.Fprintf(out, "symbol: %s %s\n", c.SymbolType, c.Symbol)
+			if c.Content != "" {
+				fmt.Fprintln(out)
+				fmt.Fprintln(out, c.Content)
+			}
 		}
 	}
 	return nil

@@ -39,6 +39,11 @@ func init() {
 	pf.String("collection", config.DefaultCollection, "Qdrant collection name")
 	pf.Int("batch-size", config.DefaultBatchSize, "embedding batch size")
 	pf.Bool("verbose", false, "verbose logging")
+	pf.Bool("summaries", config.DefaultSummaryEnabled, "enable LLM file summaries")
+	pf.String("summary-model", config.DefaultSummaryModel, "Ollama model for file summarization")
+	pf.Duration("summary-timeout", config.DefaultSummaryTimeout, "per-file summary timeout")
+	pf.Int64("summary-max-file-size", config.DefaultSummaryMaxFileSize, "max file size for summary (bytes)")
+	pf.Int("summary-concurrency", config.DefaultSummaryConcurrency, "max concurrent summary requests")
 
 	viper.SetDefault("ollama-url", config.DefaultOllamaURL)
 	viper.SetDefault("embedding-model", config.DefaultEmbedModel)
@@ -47,6 +52,12 @@ func init() {
 	viper.SetDefault("collection", config.DefaultCollection)
 	viper.SetDefault("batch-size", config.DefaultBatchSize)
 	viper.SetDefault("max-file-size", config.DefaultMaxFileSize)
+	viper.SetDefault("summary-enabled", config.DefaultSummaryEnabled)
+	viper.SetDefault("summary-model", config.DefaultSummaryModel)
+	viper.SetDefault("summary-timeout", config.DefaultSummaryTimeout.String())
+	viper.SetDefault("summary-max-file-size", config.DefaultSummaryMaxFileSize)
+	viper.SetDefault("summary-concurrency", config.DefaultSummaryConcurrency)
+	viper.SetDefault("summary-prompt-version", config.DefaultSummaryPromptVersion)
 
 	must(viper.BindPFlag("ollama-url", pf.Lookup("ollama-url")))
 	must(viper.BindPFlag("embedding-model", pf.Lookup("embedding-model")))
@@ -55,6 +66,11 @@ func init() {
 	must(viper.BindPFlag("collection", pf.Lookup("collection")))
 	must(viper.BindPFlag("batch-size", pf.Lookup("batch-size")))
 	must(viper.BindPFlag("verbose", pf.Lookup("verbose")))
+	must(viper.BindPFlag("summary-enabled", pf.Lookup("summaries")))
+	must(viper.BindPFlag("summary-model", pf.Lookup("summary-model")))
+	must(viper.BindPFlag("summary-timeout", pf.Lookup("summary-timeout")))
+	must(viper.BindPFlag("summary-max-file-size", pf.Lookup("summary-max-file-size")))
+	must(viper.BindPFlag("summary-concurrency", pf.Lookup("summary-concurrency")))
 }
 
 func initConfig() {
@@ -65,6 +81,12 @@ func initConfig() {
 	must(viper.BindEnv("collection", "LOCAL_CODE_QDRANT_COLLECTION"))
 	must(viper.BindEnv("batch-size", "LOCAL_CODE_BATCH_SIZE"))
 	must(viper.BindEnv("max-file-size", "LOCAL_CODE_MAX_FILE_SIZE"))
+	must(viper.BindEnv("summary-enabled", "LOCAL_CODE_SUMMARY_ENABLED"))
+	must(viper.BindEnv("summary-model", "LOCAL_CODE_SUMMARY_MODEL"))
+	must(viper.BindEnv("summary-timeout", "LOCAL_CODE_SUMMARY_TIMEOUT"))
+	must(viper.BindEnv("summary-max-file-size", "LOCAL_CODE_SUMMARY_MAX_FILE_SIZE"))
+	must(viper.BindEnv("summary-concurrency", "LOCAL_CODE_SUMMARY_MAX_CONCURRENCY"))
+	must(viper.BindEnv("summary-prompt-version", "LOCAL_CODE_SUMMARY_PROMPT_VERSION"))
 
 	// Load a .env file; its values override existing env vars via Overload.
 	// Search order: --config flag → XDG config dir → binary directory.

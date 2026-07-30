@@ -13,10 +13,11 @@ import (
 
 // Options controls a single search request.
 type Options struct {
-	Limit      uint64
-	PathPrefix string
-	SymbolType string
-	MinScore   float32
+	Limit         uint64
+	PathPrefix    string
+	SymbolType    string
+	MinScore      float32
+	DocumentTypes []string
 }
 
 // Searcher embeds queries and fetches results from the vector store.
@@ -55,10 +56,11 @@ func (s *Searcher) Search(ctx context.Context, repoPath, query string, opts Opti
 	}
 
 	filter := qdrantstore.SearchFilter{
-		RepositoryID: repoID,
-		PathPrefix:   opts.PathPrefix,
-		SymbolType:   opts.SymbolType,
-		MinScore:     opts.MinScore,
+		RepositoryID:  repoID,
+		PathPrefix:    opts.PathPrefix,
+		SymbolType:    opts.SymbolType,
+		DocumentTypes: opts.DocumentTypes,
+		MinScore:      opts.MinScore,
 	}
 
 	results, err := s.store.Search(ctx, vecs[0], filter, opts.Limit)

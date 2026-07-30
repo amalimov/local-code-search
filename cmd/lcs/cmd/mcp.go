@@ -19,6 +19,7 @@ import (
 	"github.com/amalimov/local-code-search/internal/indexer"
 	"github.com/amalimov/local-code-search/internal/qdrantstore"
 	"github.com/amalimov/local-code-search/internal/search"
+	"github.com/amalimov/local-code-search/internal/summary"
 )
 
 const (
@@ -53,6 +54,18 @@ func runMCP(cmd *cobra.Command, _ []string) error {
 	}
 	defer store.Close()
 
+	var summaryOpts indexer.SummaryOptions
+	if cfg.SummaryEnabled {
+		summaryOpts = indexer.SummaryOptions{
+			Enabled:       true,
+			Summarizer:    summary.NewOllamaSummaryClient(cfg.OllamaURL, cfg.SummaryModel, cfg.SummaryPromptVersion, cfg.SummaryTimeout),
+			Model:         cfg.SummaryModel,
+			PromptVersion: cfg.SummaryPromptVersion,
+			Concurrency:   cfg.SummaryConcurrency,
+			MaxFileSize:   cfg.SummaryMaxFileSize,
+		}
+	}
+
 	searcher := search.New(embedder, store)
 
 	srv := mcp.NewServer(&mcp.Implementation{
@@ -65,7 +78,10 @@ func runMCP(cmd *cobra.Command, _ []string) error {
 	srv.AddTool(&mcp.Tool{
 		Name: "semantic_search",
 		Description: "Semantically search an indexed Go repository. " +
-			"Returns ranked code declarations matching the natural-language query.",
+			"Returns ranked code declarations and file summaries matching the natural-language query. " +
+			"Generated file summaries are retrieval aids and may be incomplete or wrong. " +
+			"Use them to identify candidate files, then read the actual source code before " +
+			"making claims or edits.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"required": ["repository_path", "query"],
@@ -76,7 +92,8 @@ func runMCP(cmd *cobra.Command, _ []string) error {
 				"path_prefix":     {"type": "string", "description": "Only return results whose file path starts with this prefix."},
 				"symbol_type":     {"type": "string", "description": "Filter by declaration kind: function, method, type, const, or var.", "enum": ["function","method","type","const","var"]},
 				"min_score":       {"type": "number", "description": "Minimum cosine similarity score (0.0–1.0). Default: 0."},
-				"include_content": {"type": "boolean", "description": "Include the source code in results. Default: true."}
+				"include_content": {"type": "boolean", "description": "Include the source code in results. Default: true."},
+				"document_types":  {"type": "array", "items": {"type": "string", "enum": ["source_symbol", "file_summary"]}, "description": "Limit results to specific document types. Default: both source_symbol and file_summary."}
 			}
 		}`),
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -94,7 +111,7 @@ func runMCP(cmd *cobra.Command, _ []string) error {
 			}
 		}`),
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return mcpHandleIndex(ctx, req, embedder, store, cfg)
+		return mcpHandleIndex(ctx, req, embedder, store, cfg, summaryOpts)
 	})
 
 	srv.AddTool(&mcp.Tool{
@@ -121,25 +138,31 @@ func runMCP(cmd *cobra.Command, _ []string) error {
 // --- tool handlers ---
 
 type mcpSearchInput struct {
-	RepositoryPath string  `json:"repository_path"`
-	Query          string  `json:"query"`
-	Limit          int     `json:"limit"`
-	PathPrefix     string  `json:"path_prefix"`
-	SymbolType     string  `json:"symbol_type"`
-	MinScore       float64 `json:"min_score"`
-	IncludeContent bool    `json:"include_content"`
+	RepositoryPath string   `json:"repository_path"`
+	Query          string   `json:"query"`
+	Limit          int      `json:"limit"`
+	PathPrefix     string   `json:"path_prefix"`
+	SymbolType     string   `json:"symbol_type"`
+	MinScore       float64  `json:"min_score"`
+	IncludeContent bool     `json:"include_content"`
+	DocumentTypes  []string `json:"document_types"`
 }
 
 type mcpSearchResult struct {
-	Score      float32 `json:"score"`
-	Path       string  `json:"path"`
-	StartLine  int     `json:"start_line"`
-	EndLine    int     `json:"end_line"`
-	Package    string  `json:"package"`
-	Symbol     string  `json:"symbol"`
-	SymbolType string  `json:"symbol_type"`
-	Content    string  `json:"content,omitempty"`
-	Truncated  bool    `json:"truncated,omitempty"`
+	Score                float32 `json:"score"`
+	Path                 string  `json:"path"`
+	StartLine            int     `json:"start_line,omitempty"`
+	EndLine              int     `json:"end_line,omitempty"`
+	Package              string  `json:"package"`
+	Symbol               string  `json:"symbol,omitempty"`
+	SymbolType           string  `json:"symbol_type,omitempty"`
+	DocumentType         string  `json:"document_type"`
+	Generated            bool    `json:"generated"`
+	SourceHash           string  `json:"source_hash,omitempty"`
+	SummaryModel         string  `json:"summary_model,omitempty"`
+	SummaryPromptVersion string  `json:"summary_prompt_version,omitempty"`
+	Content              string  `json:"content,omitempty"`
+	Truncated            bool    `json:"truncated,omitempty"`
 }
 
 func mcpHandleSearch(ctx context.Context, req *mcp.CallToolRequest, searcher *search.Searcher) (*mcp.CallToolResult, error) {
@@ -160,12 +183,18 @@ func mcpHandleSearch(ctx context.Context, req *mcp.CallToolRequest, searcher *se
 	if in.Limit > mcpMaxSearchLimit {
 		in.Limit = mcpMaxSearchLimit
 	}
+	for _, dt := range in.DocumentTypes {
+		if dt != "source_symbol" && dt != "file_summary" {
+			return mcpError(fmt.Sprintf("invalid document_types value %q: must be source_symbol or file_summary", dt)), nil
+		}
+	}
 
 	results, err := searcher.Search(ctx, in.RepositoryPath, in.Query, search.Options{
-		Limit:      uint64(in.Limit),
-		PathPrefix: in.PathPrefix,
-		SymbolType: in.SymbolType,
-		MinScore:   float32(in.MinScore),
+		Limit:         uint64(in.Limit),
+		PathPrefix:    in.PathPrefix,
+		SymbolType:    in.SymbolType,
+		MinScore:      float32(in.MinScore),
+		DocumentTypes: in.DocumentTypes,
 	})
 	if err != nil {
 		return mcpError("search failed: " + err.Error()), nil
@@ -174,16 +203,24 @@ func mcpHandleSearch(ctx context.Context, req *mcp.CallToolRequest, searcher *se
 	out := make([]mcpSearchResult, len(results))
 	for i, r := range results {
 		c := r.Chunk
+		docType := c.EffectiveDocumentType()
 		jr := mcpSearchResult{
-			Score:      r.Score,
-			Path:       c.Path,
-			StartLine:  c.StartLine,
-			EndLine:    c.EndLine,
-			Package:    c.Package,
-			Symbol:     c.Symbol,
-			SymbolType: c.SymbolType,
+			Score:                r.Score,
+			Path:                 c.Path,
+			Package:              c.Package,
+			DocumentType:         docType,
+			Generated:            docType == "file_summary",
+			SourceHash:           c.SourceHash,
+			SummaryModel:         c.SummaryModel,
+			SummaryPromptVersion: c.SummaryPromptVersion,
 		}
-		if in.IncludeContent {
+		if docType == "source_symbol" {
+			jr.StartLine = c.StartLine
+			jr.EndLine = c.EndLine
+			jr.Symbol = c.Symbol
+			jr.SymbolType = c.SymbolType
+		}
+		if in.IncludeContent && c.Content != "" {
 			content := c.Content
 			if len(content) > mcpMaxContentLength {
 				content = content[:mcpMaxContentLength] + mcpTruncationMarker
@@ -205,7 +242,7 @@ type mcpIndexInput struct {
 	RepositoryPath string `json:"repository_path"`
 }
 
-func mcpHandleIndex(ctx context.Context, req *mcp.CallToolRequest, embedder *embed.OllamaClient, store qdrantstore.VectorStore, cfg config.Config) (*mcp.CallToolResult, error) {
+func mcpHandleIndex(ctx context.Context, req *mcp.CallToolRequest, embedder *embed.OllamaClient, store qdrantstore.VectorStore, cfg config.Config, summaryOpts indexer.SummaryOptions) (*mcp.CallToolResult, error) {
 	var in mcpIndexInput
 	if err := json.Unmarshal(req.Params.Arguments, &in); err != nil {
 		return mcpError("invalid arguments: " + err.Error()), nil
@@ -219,13 +256,13 @@ func mcpHandleIndex(ctx context.Context, req *mcp.CallToolRequest, embedder *emb
 		return mcpError("resolve git root: " + err.Error()), nil
 	}
 
-	idx := indexer.New(embedder, store, cfg.EmbedModel, cfg.BatchSize, cfg.MaxFileSize, nil, indexer.SummaryOptions{})
+	idx := indexer.New(embedder, store, cfg.EmbedModel, cfg.BatchSize, cfg.MaxFileSize, nil, summaryOpts)
 	res, err := idx.Index(ctx, root)
 	if err != nil {
 		return mcpError("indexing failed: " + err.Error()), nil
 	}
 
-	summary := map[string]any{
+	result := map[string]any{
 		"repository":       res.RepositoryID,
 		"files_considered": res.FilesConsidered,
 		"files_indexed":    res.FilesIndexed,
@@ -236,7 +273,18 @@ func mcpHandleIndex(ctx context.Context, req *mcp.CallToolRequest, embedder *emb
 		"duration_ms":      res.Duration.Milliseconds(),
 		"warnings":         res.Warnings,
 	}
-	text, _ := json.MarshalIndent(summary, "", "  ")
+	if summaryOpts.Enabled {
+		result["summary_model"] = res.SummaryModel
+		result["summary_prompt_version"] = res.SummaryPromptVersion
+		result["files_eligible_for_summary"] = res.FilesEligibleForSummary
+		result["summaries_reused"] = res.SummariesReused
+		result["summaries_generated"] = res.SummariesGenerated
+		result["summaries_skipped"] = res.SummariesSkipped
+		result["summary_failures"] = res.SummaryFailures
+		result["summary_points_written"] = res.SummaryPointsWritten
+		result["summary_duration_ms"] = res.SummaryDuration.Milliseconds()
+	}
+	text, _ := json.MarshalIndent(result, "", "  ")
 	return mcpText(string(text)), nil
 }
 
@@ -268,9 +316,14 @@ func mcpHandleStatus(ctx context.Context, req *mcp.CallToolRequest, store qdrant
 		"indexed":         false,
 	}
 	if qs, ok := store.(*qdrantstore.QdrantStore); ok {
-		if count, err := qs.CountByRepository(ctx, repoID); err == nil {
-			status["indexed"] = count > 0
-			status["point_count"] = count
+		if total, err := qs.CountByRepository(ctx, repoID); err == nil {
+			status["indexed"] = total > 0
+			status["total_points"] = total
+		}
+	}
+	if sq, ok := store.(qdrantstore.SummaryQuerier); ok {
+		if count, err := sq.CountSummariesByRepository(ctx, repoID); err == nil {
+			status["file_summary_count"] = count
 		}
 	}
 
