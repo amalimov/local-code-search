@@ -59,7 +59,7 @@ func runIndex(cmd *cobra.Command, args []string) error {
 		skipDirs[d] = struct{}{}
 	}
 
-	idx := indexer.New(embedder, store, cfg.EmbedModel, cfg.BatchSize, cfg.MaxFileSize, skipDirs)
+	idx := indexer.New(embedder, store, cfg.EmbedModel, cfg.BatchSize, cfg.MaxFileSize, skipDirs, indexer.SummaryOptions{})
 
 	res, err := idx.Index(ctx, root)
 	if err != nil {

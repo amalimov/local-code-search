@@ -219,7 +219,7 @@ func mcpHandleIndex(ctx context.Context, req *mcp.CallToolRequest, embedder *emb
 		return mcpError("resolve git root: " + err.Error()), nil
 	}
 
-	idx := indexer.New(embedder, store, cfg.EmbedModel, cfg.BatchSize, cfg.MaxFileSize, nil)
+	idx := indexer.New(embedder, store, cfg.EmbedModel, cfg.BatchSize, cfg.MaxFileSize, nil, indexer.SummaryOptions{})
 	res, err := idx.Index(ctx, root)
 	if err != nil {
 		return mcpError("indexing failed: " + err.Error()), nil
