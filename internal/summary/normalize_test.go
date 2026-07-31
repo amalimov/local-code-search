@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestNormalizeSummary_Valid(t *testing.T) {
@@ -103,6 +104,56 @@ func TestNormalizeSummary_UncertaintiesPreserved(t *testing.T) {
 	}
 	if len(got.Uncertainties) != 1 {
 		t.Errorf("uncertainties not preserved: %v", got.Uncertainties)
+	}
+}
+
+func TestNormalizeSummary_PurposeTruncationRuneAware(t *testing.T) {
+	// "á" is a 2-byte rune. Placing it at the boundary means a naive byte-slice would
+	// cut through the middle of it, producing invalid UTF-8.
+	base := strings.Repeat("x", maxPurposeLen-1)
+	in := FileSummary{Purpose: base + "á"} // total > maxPurposeLen bytes
+	got, err := NormalizeSummary(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.ValidString(got.Purpose) {
+		t.Error("truncated purpose contains invalid UTF-8")
+	}
+	if len(got.Purpose) > maxPurposeLen {
+		t.Errorf("purpose exceeds maxPurposeLen after truncation: len=%d", len(got.Purpose))
+	}
+}
+
+func TestNormalizeList_TruncationRuneAware(t *testing.T) {
+	// Build an item whose last byte-boundary would split a 2-byte rune.
+	base := strings.Repeat("y", maxItemLen-1)
+	items := []string{base + "é"} // total > maxItemLen bytes
+	result := normalizeList(items, 10)
+	if len(result) != 1 {
+		t.Fatalf("expected 1 item, got %d", len(result))
+	}
+	if !utf8.ValidString(result[0]) {
+		t.Error("truncated list item contains invalid UTF-8")
+	}
+	if len(result[0]) > maxItemLen {
+		t.Errorf("list item exceeds maxItemLen after truncation: len=%d", len(result[0]))
+	}
+}
+
+func TestNormalizeKeySymbols_RoleTruncationRuneAware(t *testing.T) {
+	base := strings.Repeat("z", maxItemLen-1)
+	syms := []FileSummarySymbol{
+		{Name: "Foo", Kind: "func", Role: base + "ñ"}, // role > maxItemLen bytes
+	}
+	result := normalizeKeySymbols(syms, 10)
+	if len(result) != 1 {
+		t.Fatalf("expected 1 symbol, got %d", len(result))
+	}
+	if !utf8.ValidString(result[0].Role) {
+		t.Error("truncated symbol role contains invalid UTF-8")
+	}
+	if len(result[0].Role) > maxItemLen {
+		t.Errorf("symbol role exceeds maxItemLen after truncation: len=%d", len(result[0].Role))
 	}
 }
 

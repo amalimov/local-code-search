@@ -7,6 +7,22 @@ import (
 	"strings"
 )
 
+// truncate returns s shortened so that its byte length does not exceed maxBytes,
+// always cutting on a rune boundary so the result is valid UTF-8.
+func truncate(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	b := 0
+	for i := range s {
+		if i > maxBytes {
+			break
+		}
+		b = i
+	}
+	return s[:b]
+}
+
 const (
 	maxPurposeLen = 1000
 	maxItemLen    = 1000
@@ -27,9 +43,7 @@ func NormalizeSummary(s FileSummary) (FileSummary, error) {
 	if isGenericPhrase(s.Purpose) {
 		return FileSummary{}, fmt.Errorf("summary purpose is too generic: %q", s.Purpose)
 	}
-	if len(s.Purpose) > maxPurposeLen {
-		s.Purpose = s.Purpose[:maxPurposeLen]
-	}
+	s.Purpose = truncate(s.Purpose, maxPurposeLen)
 	s.Responsibilities = normalizeList(s.Responsibilities, maxListItems)
 	s.DataFlow = normalizeList(s.DataFlow, maxListItems)
 	s.SideEffects = normalizeList(s.SideEffects, maxListItems)
@@ -48,9 +62,7 @@ func normalizeList(items []string, max int) []string {
 		if item == "" || seen[item] {
 			continue
 		}
-		if len(item) > maxItemLen {
-			item = item[:maxItemLen]
-		}
+		item = truncate(item, maxItemLen)
 		seen[item] = true
 		out = append(out, item)
 		if len(out) >= max {
@@ -74,9 +86,7 @@ func normalizeKeySymbols(syms []FileSummarySymbol, max int) []FileSummarySymbol 
 		if seen[key] {
 			continue
 		}
-		if len(sym.Role) > maxItemLen {
-			sym.Role = sym.Role[:maxItemLen]
-		}
+		sym.Role = truncate(sym.Role, maxItemLen)
 		seen[key] = true
 		out = append(out, sym)
 		if len(out) >= max {

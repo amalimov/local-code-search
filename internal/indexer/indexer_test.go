@@ -285,6 +285,39 @@ func TestIndexer_SummaryCacheMissOnModelChange(t *testing.T) {
 	}
 }
 
+func TestIndexer_SummaryCacheMissOnPromptVersionChange(t *testing.T) {
+	root := writeGitRepo(t, "package mypkg\n\nfunc Hello() string { return \"hello\" }\n")
+	src := []byte("package mypkg\n\nfunc Hello() string { return \"hello\" }\n")
+	srcHash := summary.SourceFileHash(src)
+
+	store := &qdrantstore.FakeVectorStore{
+		ExistingSummaries: []qdrantstore.ExistingSummaryMeta{{
+			Path:                 "hello.go",
+			SourceHash:           srcHash,
+			SummaryModel:         "testmodel",
+			SummaryPromptVersion: "v0", // old version
+			EmbeddingText:        "old text",
+			SummaryHash:          chunk.ContentHash("old text"),
+		}},
+	}
+	embedder := &fakeEmbedder{dim: 8}
+	fs := &fakeSummarizer{}
+	opts := newSummaryOpts(fs)
+	opts.PromptVersion = "v1" // new version — cache miss expected
+	idx := New(embedder, store, "testmodel", 8, 2*1024*1024, nil, opts)
+
+	_, err := idx.Index(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs.mu.Lock()
+	calls := len(fs.calls)
+	fs.mu.Unlock()
+	if calls != 1 {
+		t.Errorf("expected 1 LLM call on prompt version change, got %d", calls)
+	}
+}
+
 func TestIndexer_ContextCancellationStopsGenerating(t *testing.T) {
 	// Create a repo with multiple files so cancellation is detectable.
 	root := t.TempDir()
