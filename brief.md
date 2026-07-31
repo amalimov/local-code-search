@@ -18,6 +18,7 @@ Semantic code search for Go repositories, running entirely on local infrastructu
 | **Viper** | configuration (env vars, .env file, flags) |
 | **Tree-sitter** (`go-tree-sitter` + `tree-sitter-go`) | AST-based Go chunking |
 | **Ollama** | local embedding model server (default model: `embeddinggemma`) |
+| **Ollama chat client** | local chat model server for file-summary generation (default model: `qwen3-coder:30b`) |
 | **Qdrant** (gRPC) | vector database |
 | **MCP Go SDK** | stdio MCP server transport |
 
@@ -29,7 +30,7 @@ Semantic code search for Go repositories, running entirely on local infrastructu
 lcs index [flags] <repository-path>
 ```
 
-Discovers all `.go` files under the git root, chunks them, embeds in batches, and upserts into Qdrant.
+Discovers all `.go` files under the git root, chunks them, embeds in batches, and upserts into Qdrant. Also generates LLM-based file summaries via Ollama and stores them as `file_summary` points alongside the `source_symbol` chunks.
 
 ```
 --ollama-url       http://127.0.0.1:11434
