@@ -17,11 +17,11 @@ type EmbeddedChunk struct {
 
 // SearchFilter narrows a vector search query.
 type SearchFilter struct {
-	RepositoryID string   // required
-	PathPrefix   string   // optional; client-side prefix match
-	SymbolType   string   // optional; exact match
+	RepositoryID  string   // required
+	PathPrefix    string   // optional; client-side prefix match
+	SymbolType    string   // optional; exact match
 	DocumentTypes []string // optional; nil/empty = both types; e.g. ["source_symbol"] or ["file_summary"]
-	MinScore     float32
+	MinScore      float32
 }
 
 // SearchResult is one ranked hit from a vector search.

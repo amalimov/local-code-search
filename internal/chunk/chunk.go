@@ -13,8 +13,8 @@ type Chunk struct {
 	ID             string
 	RepositoryID   string
 	RepositoryRoot string
-	Path           string  // relative to RepositoryRoot
-	Language       string  // always "go"
+	Path           string // relative to RepositoryRoot
+	Language       string // always "go"
 	Package        string
 
 	// DocumentType is DocumentTypeSourceSymbol or DocumentTypeFileSummary.

@@ -126,23 +126,23 @@ func (s *QdrantStore) upsertBatch(ctx context.Context, chunks []EmbeddedChunk) e
 func chunkPayload(ec EmbeddedChunk) map[string]*qdrant.Value {
 	c := ec.Chunk
 	return map[string]*qdrant.Value{
-		"repository_id":        strVal(c.RepositoryID),
-		"repository_root":      strVal(c.RepositoryRoot),
-		"path":                 strVal(c.Path),
-		"language":             strVal(c.Language),
-		"package":              strVal(c.Package),
-		"symbol":               strVal(c.Symbol),
-		"symbol_type":          strVal(c.SymbolType),
-		"start_line":           intVal(int64(c.StartLine)),
-		"end_line":             intVal(int64(c.EndLine)),
-		"content":              strVal(c.Content),
-		"content_hash":         strVal(c.ContentHash),
-		"embedding_model":      strVal(ec.Model),
-		"document_type":        strVal(c.EffectiveDocumentType()),
-		"source_hash":          strVal(c.SourceHash),
-		"summary_model":        strVal(c.SummaryModel),
+		"repository_id":          strVal(c.RepositoryID),
+		"repository_root":        strVal(c.RepositoryRoot),
+		"path":                   strVal(c.Path),
+		"language":               strVal(c.Language),
+		"package":                strVal(c.Package),
+		"symbol":                 strVal(c.Symbol),
+		"symbol_type":            strVal(c.SymbolType),
+		"start_line":             intVal(int64(c.StartLine)),
+		"end_line":               intVal(int64(c.EndLine)),
+		"content":                strVal(c.Content),
+		"content_hash":           strVal(c.ContentHash),
+		"embedding_model":        strVal(ec.Model),
+		"document_type":          strVal(c.EffectiveDocumentType()),
+		"source_hash":            strVal(c.SourceHash),
+		"summary_model":          strVal(c.SummaryModel),
 		"summary_prompt_version": strVal(c.SummaryPromptVersion),
-		"is_test_file":         boolVal(c.IsTestFile),
+		"is_test_file":           boolVal(c.IsTestFile),
 	}
 }
 
@@ -179,7 +179,7 @@ func (s *QdrantStore) Search(ctx context.Context, query []float32, f SearchFilte
 		qFilter.Must = append(qFilter.Must, &qdrant.Condition{
 			ConditionOneOf: &qdrant.Condition_Field{
 				Field: &qdrant.FieldCondition{
-					Key: "symbol_type",
+					Key:   "symbol_type",
 					Match: &qdrant.Match{MatchValue: &qdrant.Match_Keyword{Keyword: f.SymbolType}},
 				},
 			},
@@ -248,7 +248,7 @@ func docTypeFilter(repositoryID, docType string) *qdrant.Filter {
 	f.Must = append(f.Must, &qdrant.Condition{
 		ConditionOneOf: &qdrant.Condition_Field{
 			Field: &qdrant.FieldCondition{
-				Key: "document_type",
+				Key:   "document_type",
 				Match: &qdrant.Match{MatchValue: &qdrant.Match_Keyword{Keyword: docType}},
 			},
 		},
