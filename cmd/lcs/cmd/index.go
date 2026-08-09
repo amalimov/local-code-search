@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -27,6 +28,7 @@ func init() {
 	f := indexCmd.Flags()
 	f.Int64("max-file-size", config.DefaultMaxFileSize, "max file size in bytes")
 	f.StringArray("skip-dir", nil, "directory name to skip (repeatable)")
+	f.Bool("show-progress", false, "print per-file indexing progress to stderr")
 
 	must(viper.BindPFlag("max-file-size", f.Lookup("max-file-size")))
 
@@ -73,6 +75,9 @@ func runIndex(cmd *cobra.Command, args []string) error {
 	}
 
 	idx := indexer.New(embedder, store, cfg.EmbedModel, cfg.BatchSize, cfg.MaxFileSize, skipDirs, summaryOpts)
+	if showProgress, _ := cmd.Flags().GetBool("show-progress"); showProgress {
+		idx.WithProgress(newProgressPrinter(os.Stderr))
+	}
 
 	res, err := idx.Index(ctx, root)
 	if err != nil {
@@ -105,4 +110,33 @@ func runIndex(cmd *cobra.Command, args []string) error {
 	}
 
 	return nil
+}
+
+func newProgressPrinter(w io.Writer) indexer.ProgressFunc {
+	return func(e indexer.ProgressEvent) {
+		if !e.Done {
+			fmt.Fprintf(w, "%-12s [%3d/%3d]  %s\n",
+				e.Stage, e.Completed, e.Total, e.Path)
+			return
+		}
+		switch {
+		case e.Reused:
+			fmt.Fprintf(w, "%-12s [%3d/%3d]  %s  (reused | total: %s)\n",
+				e.Stage, e.Completed, e.Total, e.Path, fmtDur(e.TotalElapsed))
+		case e.Failed:
+			fmt.Fprintf(w, "%-12s [%3d/%3d]  %s  (failed | total: %s)\n",
+				e.Stage, e.Completed, e.Total, e.Path, fmtDur(e.TotalElapsed))
+		default:
+			fmt.Fprintf(w, "%-12s [%3d/%3d]  %s  (%s | total: %s)\n",
+				e.Stage, e.Completed, e.Total, e.Path,
+				fmtDur(e.FileDuration), fmtDur(e.TotalElapsed))
+		}
+	}
+}
+
+func fmtDur(d time.Duration) string {
+	if d < time.Second {
+		return fmt.Sprintf("%dms", d.Milliseconds())
+	}
+	return fmt.Sprintf("%.1fs", d.Seconds())
 }

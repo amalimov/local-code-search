@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/semaphore"
@@ -66,6 +67,8 @@ type Indexer struct {
 	maxFileSize int64
 	skipDirs    map[string]struct{}
 	summaryOpts SummaryOptions
+	onProgress  ProgressFunc
+	progressMu  sync.Mutex
 }
 
 // New creates an Indexer.
@@ -79,6 +82,22 @@ func New(embedder embed.Embedder, store qdrantstore.VectorStore, embedModel stri
 		skipDirs:    skipDirs,
 		summaryOpts: summaryOpts,
 	}
+}
+
+// WithProgress sets a progress callback invoked at key pipeline points.
+// The callback is always called serially. Returns idx for chaining.
+func (idx *Indexer) WithProgress(fn ProgressFunc) *Indexer {
+	idx.onProgress = fn
+	return idx
+}
+
+func (idx *Indexer) emitProgress(e ProgressEvent) {
+	if idx.onProgress == nil {
+		return
+	}
+	idx.progressMu.Lock()
+	defer idx.progressMu.Unlock()
+	idx.onProgress(e)
 }
 
 // eligibleFile holds data for a file that qualifies for summary generation.
@@ -142,11 +161,20 @@ func (idx *Indexer) Index(ctx context.Context, repoRoot string) (*Result, error)
 	var allChunks []chunk.Chunk
 	var eligible []eligibleFile
 
+	chunkTotal := len(paths)
 	for _, path := range paths {
+		chunkStart := time.Now()
+		rel, _ := filepath.Rel(repoRoot, path)
+
 		src, err := os.ReadFile(path)
 		if err != nil {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("read %s: %v", path, err))
 			res.FilesSkipped++
+			idx.emitProgress(ProgressEvent{
+				Stage: "chunking", Path: rel, Done: true, Failed: true,
+				Completed: res.FilesIndexed, Total: chunkTotal,
+				FileDuration: time.Since(chunkStart), TotalElapsed: time.Since(start),
+			})
 			continue
 		}
 
@@ -154,19 +182,32 @@ func (idx *Indexer) Index(ctx context.Context, repoRoot string) (*Result, error)
 		if err != nil {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("chunk %s: %v", path, err))
 			res.FilesSkipped++
+			idx.emitProgress(ProgressEvent{
+				Stage: "chunking", Path: rel, Done: true, Failed: true,
+				Completed: res.FilesIndexed, Total: chunkTotal,
+				FileDuration: time.Since(chunkStart), TotalElapsed: time.Since(start),
+			})
 			continue
 		}
 
 		if len(chunks) == 0 {
 			res.FilesSkipped++
+			idx.emitProgress(ProgressEvent{
+				Stage: "chunking", Path: rel, Done: true, Failed: true,
+				Completed: res.FilesIndexed, Total: chunkTotal,
+				FileDuration: time.Since(chunkStart), TotalElapsed: time.Since(start),
+			})
 			continue
 		}
 
 		allChunks = append(allChunks, chunks...)
 		res.FilesIndexed++
-
-		rel, _ := filepath.Rel(repoRoot, path)
 		slog.Debug("chunked file", "path", rel, "chunks", len(chunks))
+		idx.emitProgress(ProgressEvent{
+			Stage: "chunking", Path: rel, Done: true,
+			Completed: res.FilesIndexed, Total: chunkTotal,
+			FileDuration: time.Since(chunkStart), TotalElapsed: time.Since(start),
+		})
 
 		if isEligibleForSummary(rel, src, idx.summaryOpts) {
 			syms := chunkSymbols(chunks)
@@ -204,7 +245,7 @@ func (idx *Indexer) Index(ctx context.Context, repoRoot string) (*Result, error)
 	var summaryDocs []summary.SummaryDocument
 	if len(eligible) > 0 && idx.summaryOpts.Enabled && idx.summaryOpts.Summarizer != nil {
 		summaryStart := time.Now()
-		summaryDocs, res = idx.runSummaries(ctx, repoID, repoRoot, eligible, existingCache, res)
+		summaryDocs, res = idx.runSummaries(ctx, repoID, repoRoot, eligible, existingCache, res, start)
 		res.SummaryDuration = time.Since(summaryStart)
 	}
 
@@ -338,6 +379,7 @@ func (idx *Indexer) runSummaries(
 	eligible []eligibleFile,
 	cache map[string]qdrantstore.ExistingSummaryMeta,
 	res *Result,
+	start time.Time,
 ) ([]summary.SummaryDocument, *Result) {
 	concurrency := idx.summaryOpts.Concurrency
 	if concurrency < 1 {
@@ -352,6 +394,8 @@ func (idx *Indexer) runSummaries(
 	outcomes := make([]outcome, len(eligible))
 	sem := semaphore.NewWeighted(int64(concurrency))
 	var wg sync.WaitGroup
+	var doneCount atomic.Int32
+	summaryTotal := len(eligible)
 
 	for i, f := range eligible {
 		if ctx.Err() != nil {
@@ -364,6 +408,30 @@ func (idx *Indexer) runSummaries(
 		go func(i int, f eligibleFile) {
 			defer sem.Release(1)
 			defer wg.Done()
+
+			fileStart := time.Now()
+			idx.emitProgress(ProgressEvent{
+				Stage:        "summarizing",
+				Path:         f.relPath,
+				Completed:    int(doneCount.Load()),
+				Total:        summaryTotal,
+				TotalElapsed: time.Since(start),
+			})
+
+			emitDone := func(reused, failed bool) {
+				n := int(doneCount.Add(1))
+				idx.emitProgress(ProgressEvent{
+					Stage:        "summarizing",
+					Path:         f.relPath,
+					Done:         true,
+					Reused:       reused,
+					Failed:       failed,
+					Completed:    n,
+					Total:        summaryTotal,
+					FileDuration: time.Since(fileStart),
+					TotalElapsed: time.Since(start),
+				})
+			}
 
 			// Cache check.
 			if cached, ok := cache[f.relPath]; ok {
@@ -384,6 +452,7 @@ func (idx *Indexer) runSummaries(
 						EmbeddingText:        cached.EmbeddingText,
 					}
 					outcomes[i] = outcome{doc: doc, reused: true}
+					emitDone(true, false)
 					return
 				}
 			}
@@ -400,6 +469,7 @@ func (idx *Indexer) runSummaries(
 			if err != nil {
 				slog.Warn("summary generation failed", "path", f.relPath, "err", err)
 				outcomes[i] = outcome{err: err}
+				emitDone(false, true)
 				return
 			}
 
@@ -427,6 +497,7 @@ func (idx *Indexer) runSummaries(
 				EmbeddingText:        embText,
 			}
 			outcomes[i] = outcome{doc: doc}
+			emitDone(false, false)
 		}(i, f)
 	}
 	wg.Wait()
